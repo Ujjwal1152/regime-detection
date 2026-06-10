@@ -273,6 +273,7 @@ def build_raw_panel(config: dict) -> pd.DataFrame:
     )
 
     # Trim the warm-up head where not every series has started yet.
+    column_starts = {c: str(panel[c].first_valid_index().date()) for c in panel.columns}
     complete = panel.dropna()
     if complete.empty:
         raise DataFetchError("No date has data for all columns after alignment")
@@ -284,6 +285,15 @@ def build_raw_panel(config: dict) -> pd.DataFrame:
             n_head, first_valid.date(),
         )
         panel = panel.loc[first_valid:]
+
+    # A panel starting long after the configured start means a source series
+    # is missing history; fail loudly instead of silently shrinking the sample.
+    if panel.index[0] > pd.Timestamp(start) + pd.Timedelta(days=30):
+        raise DataFetchError(
+            f"Aligned panel starts {panel.index[0].date()}, more than 30 days "
+            f"after configured start_date {start}. A source series lacks "
+            f"history (first valid date per column: {column_starts})"
+        )
 
     remaining = panel.isna().sum()
     if remaining.any():

@@ -8,7 +8,7 @@ data:
   vix_ticker: "^VIX"
   fred_series:
     yield_curve: "T10Y2Y"   # 10y-2y treasury spread
-    credit_spread: "BAMLC0A0CM"  # US IG OAS
+    credit_spread: "BAA10Y"  # Moody's Baa - 10y Treasury spread (BAMLC0A0CM IG OAS only has trailing ~3y on FRED)
   cache_dir: "data/raw"
 
 features:
