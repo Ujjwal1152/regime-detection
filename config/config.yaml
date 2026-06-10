@@ -1,0 +1,39 @@
+# Regime detection system configuration
+# All tunable parameters live here -- never hardcode in modules.
+
+data:
+  start_date: "2003-01-01"
+  end_date: null            # null = today
+  equity_ticker: "^GSPC"
+  vix_ticker: "^VIX"
+  fred_series:
+    yield_curve: "T10Y2Y"   # 10y-2y treasury spread
+    credit_spread: "BAMLC0A0CM"  # US IG OAS
+  cache_dir: "data/raw"
+
+features:
+  return_windows: [5, 21]         # rolling mean/skew windows (days)
+  vol_window: 21                  # realized vol window
+  corr_window: 60                 # equity-bond rolling correlation
+  garch:
+    p: 1
+    q: 1
+  standardize: true               # z-score features before HMM fit
+
+model:
+  n_states: 3                     # bull / bear / high-vol
+  candidate_states: [2, 3, 4]     # for BIC/AIC selection
+  covariance_type: "full"
+  n_iter: 1000
+  random_state: 42
+  student_t_dof_init: 5.0
+
+validation:
+  train_window_years: 3
+  refit_frequency: "M"            # monthly walk-forward refit
+  min_dwell_days: 10              # regime persistence sanity threshold
+
+risk:
+  var_levels: [0.95, 0.99]
+  horizon_days: 1
+  crisis_prob_alert: 0.6          # flag defensive tilt above this
