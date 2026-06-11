@@ -262,6 +262,16 @@ class GaussianRegimeHMM(BaseRegimeModel):
         self._check_fitted()
         return self._hmm.transmat_.copy()
 
+    def emission_vols(self) -> np.ndarray:
+        """Per-state emission vol of the return feature (ascending by construction).
+
+        Used by the validation layer to detect ambiguous relabeling:
+        adjacent states with near-equal vols make the state ordering
+        unstable across refits.
+        """
+        self._check_fitted()
+        return np.sqrt(self._hmm.covars_[:, self.ret_feature, self.ret_feature])
+
     def score(self, X: np.ndarray) -> float:
         """Total forward log-likelihood of ``X``."""
         self._check_fitted()

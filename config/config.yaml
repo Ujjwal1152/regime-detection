@@ -38,6 +38,8 @@ validation:
   train_window_years: 3
   refit_frequency: "M"            # monthly walk-forward refit
   min_dwell_days: 10              # regime persistence sanity threshold
+  n_restarts: 3                   # EM restarts per walk-forward refit (10 x ~250 refits is too slow)
+  vol_gap_warn: 0.10              # warn if adjacent state emission vols differ by <10% (ambiguous relabeling)
 
 risk:
   var_levels: [0.95, 0.99]
