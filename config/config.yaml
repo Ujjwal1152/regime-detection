@@ -45,3 +45,4 @@ risk:
   var_levels: [0.95, 0.99]
   horizon_days: 1
   crisis_prob_alert: 0.6          # flag defensive tilt above this
+  min_regime_obs: 100             # below this many OOS days, VaR gets a low-confidence flag
