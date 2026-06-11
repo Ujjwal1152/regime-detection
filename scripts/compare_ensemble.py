@@ -1,11 +1,10 @@
-"""Three-way OOS comparison: Gaussian vs Student-t vs ensemble.
+﻿"""Three-way OOS comparison: Gaussian vs Student-t vs ensemble.
 
 The ensemble OOS series is the date-wise equal-weight average of the
 two walk-forward probability frames -- since averaging is per-date,
-this is exactly what an ensemble walk-forward would produce. The
-common OOS span is the t-model's 2018-2026 SUBSET (its full-span
-walk-forward exceeded the runtime budget), so all three columns here
-are computed on that subset for comparability.
+this is exactly what an ensemble walk-forward would produce. All three
+columns are computed on the intersection of the saved OOS frames
+(the full-span t-model file is preferred when present).
 
 Also: state-alignment correlation check between the two OOS prob sets,
 the 10 highest model-disagreement days with market context, and the
@@ -47,10 +46,14 @@ def main() -> None:
     crisis_col = prob_cols[-1]
 
     g_oos = pd.read_parquet(REPO_ROOT / "data" / "processed" / "oos_results.parquet")
-    t_oos = pd.read_parquet(REPO_ROOT / "data" / "processed" / "oos_results_t.parquet")
+    t_path = REPO_ROOT / "data" / "processed" / "oos_results_t_fullspan.parquet"
+    if not t_path.exists():
+        t_path = REPO_ROOT / "data" / "processed" / "oos_results_t.parquet"
+    t_oos = pd.read_parquet(t_path)
+    print(f"Student-t OOS source: {t_path.name}")
     common = g_oos.index.intersection(t_oos.index)
     gp, tp = g_oos.loc[common, prob_cols].to_numpy(), t_oos.loc[common, prob_cols].to_numpy()
-    print(f"Common OOS span (t-model subset): {common.min().date()} -> "
+    print(f"Common OOS span (intersection of model OOS frames): {common.min().date()} -> "
           f"{common.max().date()} ({len(common)} days)")
 
     # ----------------------------------------------------- alignment check
@@ -87,8 +90,8 @@ def main() -> None:
     side = pd.concat(
         {k: v[["pct_crisis_state", "detection_lag_bd"]] for k, v in tables.items()}, axis=1
     ).round(1)
-    print("\nCrisis detection, three ways (2018-2026 OOS subset; pre-2018 "
-          "crises have no OOS days here):")
+    print("\nCrisis detection, three ways (common OOS span; crises outside "
+          "it have no OOS days):")
     print(side.to_string())
 
     # False alarms: crisis-state days outside any crisis window.
@@ -123,7 +126,7 @@ def main() -> None:
     var_table = regime_conditional_var(
         ret, ens_states, rcfg["var_levels"], min_obs=rcfg["min_regime_obs"], n_states=n
     )
-    print("\nVaR/CVaR on ENSEMBLE OOS labels (2018-2026 subset, % daily loss):")
+    print("\nVaR/CVaR on ENSEMBLE OOS labels (common OOS span, % daily loss):")
     print(var_table.round(3).to_string())
 
     transmat = empirical_transmat(ens_states, n)
@@ -131,7 +134,7 @@ def main() -> None:
     x = var_table.loc["unconditional", "var_95_pct"]
     y = blended["blended_var_95_pct"]
     z = var_table.loc[n - 1, "var_95_pct"]
-    print(f"\nHEADLINE (ensemble labels, 2018-2026 OOS subset): Unconditional "
+    print(f"\nHEADLINE (ensemble labels, common OOS span): Unconditional "
           f"95% VaR is {x:.2f}%; conditional on the current regime "
           f"distribution it is {y:.2f}%; in the crisis regime it is {z:.2f}% "
           f"-- a factor of {z / x:.1f} difference.")
@@ -139,3 +142,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+

@@ -80,7 +80,10 @@ def main() -> None:
     # ------------------------------------------------- defensive-tilt alert
     # Thresholds are calibrated on the common OOS span of both models
     # against a forward-vol stress ground truth -- never hardcoded.
-    t_oos = pd.read_parquet(REPO_ROOT / "data" / "processed" / "oos_results_t.parquet")
+    t_path = REPO_ROOT / "data" / "processed" / "oos_results_t_fullspan.parquet"
+    if not t_path.exists():
+        t_path = REPO_ROOT / "data" / "processed" / "oos_results_t.parquet"
+    t_oos = pd.read_parquet(t_path)
     common = oos.index.intersection(t_oos.index)
     crisis_col = f"prob_{crisis}"
     oos_proba = {
