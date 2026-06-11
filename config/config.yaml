@@ -30,6 +30,7 @@ model:
   candidate_states: [2, 3, 4]     # for BIC/AIC selection
   covariance_type: "full"
   n_iter: 1000
+  n_restarts: 10                  # seeded EM restarts, keep best log-lik
   random_state: 42
   student_t_dof_init: 5.0
 
