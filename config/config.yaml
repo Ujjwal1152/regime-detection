@@ -15,10 +15,15 @@ features:
   return_windows: [5, 21]         # rolling mean/skew windows (days)
   vol_window: 21                  # realized vol window
   corr_window: 60                 # equity-bond rolling correlation
+  vix_change_window: 5            # VIX term-structure proxy change (days)
+  macro_change_window: 21         # yield-slope / credit-spread change (days)
   garch:
     p: 1
     q: 1
+    refit_freq: "M"               # recursive refit cadence (period alias)
+    min_train_days: 252           # history required before first GARCH fit
   standardize: true               # z-score features before HMM fit
+  zscore_burnin_days: 252         # expanding-window z-score burn-in (PIT)
 
 model:
   n_states: 3                     # bull / bear / high-vol
