@@ -13,6 +13,7 @@ import pytest
 
 from regime_detection.models.regime_models import GaussianRegimeHMM
 from regime_detection.validation.backtest import (
+    calibrate_thresholds,
     dwell_time_diagnostics,
     score_against_crises,
     select_n_states,
@@ -80,6 +81,28 @@ def test_score_against_crises_toy():
     assert gfc["pct_crisis_state"] == pytest.approx(100 * (len(window) - 3) / len(window))
     assert gfc["detection_lag_bd"] == 3
     assert np.isnan(table.loc["COVID", "pct_crisis_state"]) or table.loc["COVID", "n_days"] == 0
+
+
+def test_calibrate_thresholds_meets_budget():
+    rng = np.random.default_rng(5)
+    stress = np.zeros(2000, dtype=bool)
+    stress[:200] = True
+    probs = {"gaussian": rng.beta(0.3, 0.3, 2000), "student_t": rng.beta(2, 5, 2000)}
+    thresholds = calibrate_thresholds(probs, stress, fa_budget=0.10)
+    for name, p in probs.items():
+        fa = (p[~stress] > thresholds[name]).mean()
+        assert fa <= 0.10 + 1e-9, f"{name}: false-alarm rate {fa:.3f} over budget"
+        assert fa > 0.05, f"{name}: threshold absurdly conservative"
+
+
+def test_calibrate_thresholds_validates_inputs():
+    stress = np.zeros(10, dtype=bool)
+    with pytest.raises(ValueError, match="fa_budget"):
+        calibrate_thresholds({"m": np.ones(10)}, stress, fa_budget=1.5)
+    with pytest.raises(ValueError, match="stress labels"):
+        calibrate_thresholds({"m": np.ones(5)}, stress)
+    with pytest.raises(ValueError, match="non-stress"):
+        calibrate_thresholds({"m": np.ones(10)}, ~stress)
 
 
 def test_select_n_states_table(X):

@@ -24,6 +24,7 @@ from regime_detection.risk.analytics import (  # noqa: E402
     regime_conditional_var,
     regime_return_distributions,
 )
+from regime_detection.validation.backtest import calibrate_thresholds  # noqa: E402
 
 
 def empirical_transmat(states: np.ndarray, n_states: int) -> np.ndarray:
@@ -75,8 +76,46 @@ def main() -> None:
           f" (as of {oos.index.max().date()})")
     print(f"    Blended forward VaR ({rcfg['horizon_days']}d horizon) vs unconditional:")
     print(blended.round(4).to_string())
-    tilt = defensive_tilt_signal(current, crisis, rcfg["crisis_prob_alert"])
-    print(f"    Defensive-tilt alert (crisis prob > {rcfg['crisis_prob_alert']}): {tilt}")
+
+    # ------------------------------------------------- defensive-tilt alert
+    # Thresholds are calibrated on the common OOS span of both models
+    # against a forward-vol stress ground truth -- never hardcoded.
+    t_oos = pd.read_parquet(REPO_ROOT / "data" / "processed" / "oos_results_t.parquet")
+    common = oos.index.intersection(t_oos.index)
+    crisis_col = f"prob_{crisis}"
+    oos_proba = {
+        "gaussian": oos.loc[common, crisis_col].to_numpy(),
+        "student_t": t_oos.loc[common, crisis_col].to_numpy(),
+    }
+    ret_all = pd.read_parquet(REPO_ROOT / "data" / "processed" / "raw_panel.parquet")["ret"]
+    vol_w = config["features"]["vol_window"]
+    fwd_vol = ret_all.rolling(vol_w).std().shift(-vol_w).reindex(common)
+    valid = fwd_vol.notna().to_numpy()
+    stress = (fwd_vol >= fwd_vol.dropna().quantile(rcfg["stress_vol_quantile"])).to_numpy()
+    thresholds = calibrate_thresholds(
+        {k: p[valid] for k, p in oos_proba.items()}, stress[valid], rcfg["fa_budget"]
+    )
+
+    today = {
+        "gaussian": float(oos[crisis_col].iloc[-1]),
+        "student_t": float(t_oos[crisis_col].iloc[-1]),
+    }
+    assert oos.index.max() == t_oos.index.max(), "model OOS frames end on different dates"
+    tilt = defensive_tilt_signal(
+        today, thresholds, mode=rcfg["alert_mode"], model=rcfg["alert_model"]
+    )
+
+    print("\n(4) Defensive-tilt alert configuration:")
+    print(f"    mode={rcfg['alert_mode']!r}"
+          + (f" (model={rcfg['alert_model']!r})" if rcfg["alert_mode"] == "single" else "")
+          + f", thresholds calibrated to a {100 * rcfg['fa_budget']:.0f}% false-alarm "
+          f"budget on {int(valid.sum())} common OOS days "
+          f"(stress = top {100 * (1 - rcfg['stress_vol_quantile']):.0f}% forward {vol_w}-bd vol)")
+    for name in oos_proba:
+        marker = "ABOVE" if today[name] > thresholds[name] else "below"
+        print(f"    {name:10s}: today's crisis prob {today[name]:.4f} is {marker} "
+              f"its calibrated threshold {thresholds[name]:.4f}")
+    print(f"    => defensive-tilt signal: {tilt}")
 
     # ---------------------------------------------------------- assertions
     for lv in rcfg["var_levels"]:

@@ -39,10 +39,17 @@ validation:
   refit_frequency: "M"            # monthly walk-forward refit
   min_dwell_days: 10              # regime persistence sanity threshold
   n_restarts: 3                   # EM restarts per walk-forward refit (10 x ~250 refits is too slow)
+  t_n_restarts: 4                 # Student-t walk-forward refits: 1 warm-start candidate + 3 random
+                                  # seeds. Deliberately fewer than model.n_restarts (10), which stays
+                                  # for headline full-sample fits where one fit can afford it.
+  n_jobs: 8                       # parallel walk-forward refit workers (joblib)
   vol_gap_warn: 0.10              # warn if adjacent state emission vols differ by <10% (ambiguous relabeling)
 
 risk:
   var_levels: [0.95, 0.99]
   horizon_days: 1
-  crisis_prob_alert: 0.6          # flag defensive tilt above this
   min_regime_obs: 100             # below this many OOS days, VaR gets a low-confidence flag
+  fa_budget: 0.10                 # false-alarm budget the alert thresholds are calibrated to
+  alert_mode: "max_rule"          # "max_rule": any model crosses its threshold; "single": one model
+  alert_model: "gaussian"         # component used when alert_mode == "single"
+  stress_vol_quantile: 0.90       # forward-vol top decile defines "stress" for calibration

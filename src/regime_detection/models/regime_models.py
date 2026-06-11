@@ -353,6 +353,34 @@ class StudentTRegimeHMM(BaseRegimeModel):
         self.transmat_: np.ndarray | None = None
         self.converged_ = False
         self.n_features_: int | None = None
+        self._warm_start_params: dict | None = None
+
+    _WARM_KEYS = ("means", "scales", "dofs", "startprob", "transmat")
+
+    def set_warm_start(self, params: dict) -> None:
+        """Provide one EM initialization candidate (e.g. the previous
+        walk-forward window's fitted parameters).
+
+        The candidate competes with the random restarts inside ``fit()``
+        -- the best log-likelihood still wins -- so a stale local
+        optimum cannot silently propagate across refits; it can only
+        save EM iterations when it is genuinely near the new optimum.
+        """
+        missing = set(self._WARM_KEYS) - set(params)
+        if missing:
+            raise KeyError(f"warm-start params missing {sorted(missing)}")
+        self._warm_start_params = {
+            k: np.array(params[k], dtype=float, copy=True) for k in self._WARM_KEYS
+        }
+
+    def get_warm_start_params(self) -> dict:
+        """Fitted parameters in the form ``set_warm_start`` accepts."""
+        self._check_fitted()
+        return {
+            "means": self.means_.copy(), "scales": self.scales_.copy(),
+            "dofs": self.dofs_.copy(), "startprob": self.startprob_.copy(),
+            "transmat": self.transmat_.copy(),
+        }
 
     # ----------------------------------------------------------- densities
     def _log_t_and_maha(
@@ -380,21 +408,30 @@ class StudentTRegimeHMM(BaseRegimeModel):
             )
         return log_b, delta
 
-    def _forward(self, log_b: np.ndarray, log_start: np.ndarray, log_trans: np.ndarray) -> np.ndarray:
-        from scipy.special import logsumexp
+    @staticmethod
+    def _logsumexp_axis(v: np.ndarray, axis: int) -> np.ndarray:
+        """Inline log-sum-exp: scipy's per-call overhead dominated the
+        profile (~50% of fit time across ~150k tiny K x K reductions)."""
+        m = v.max(axis=axis)
+        with np.errstate(invalid="ignore"):
+            out = m + np.log(np.exp(v - np.expand_dims(m, axis)).sum(axis=axis))
+        return np.where(np.isfinite(m), out, -np.inf)
 
+    def _forward(self, log_b: np.ndarray, log_start: np.ndarray, log_trans: np.ndarray) -> np.ndarray:
         log_alpha = np.empty_like(log_b)
         log_alpha[0] = log_start + log_b[0]
         for t in range(1, len(log_b)):
-            log_alpha[t] = logsumexp(log_alpha[t - 1][:, None] + log_trans, axis=0) + log_b[t]
+            log_alpha[t] = (
+                self._logsumexp_axis(log_alpha[t - 1][:, None] + log_trans, axis=0) + log_b[t]
+            )
         return log_alpha
 
     def _backward(self, log_b: np.ndarray, log_trans: np.ndarray) -> np.ndarray:
-        from scipy.special import logsumexp
-
         log_beta = np.zeros_like(log_b)
         for t in range(len(log_b) - 2, -1, -1):
-            log_beta[t] = logsumexp(log_trans + (log_b[t + 1] + log_beta[t + 1])[None, :], axis=1)
+            log_beta[t] = self._logsumexp_axis(
+                log_trans + (log_b[t + 1] + log_beta[t + 1])[None, :], axis=1
+            )
         return log_beta
 
     # ------------------------------------------------------------------ EM
@@ -417,24 +454,31 @@ class StudentTRegimeHMM(BaseRegimeModel):
             return self.dof_cap
         return brentq(f, self.dof_floor, self.dof_cap)
 
-    def _fit_once(self, X: np.ndarray, seed: int) -> dict:
-        """One EM run from a seeded initialization."""
-        from sklearn.cluster import KMeans
-
-        rng = np.random.default_rng(seed)
+    def _fit_once(self, X: np.ndarray, seed: int, init: dict | None = None) -> dict:
+        """One EM run from a seeded (or provided warm-start) initialization."""
         T, d = X.shape
         K = self.n_states
         eye = self.reg * np.eye(d)
 
-        means = KMeans(n_clusters=K, n_init=1, random_state=seed).fit(X).cluster_centers_
-        means = means + rng.normal(0.0, 0.05, means.shape) * X.std(axis=0)
-        scales = np.tile(np.cov(X.T) + eye, (K, 1, 1))
-        dofs = np.full(K, self.dof_init)
-        transmat = np.full((K, K), 0.1 / max(K - 1, 1))
-        np.fill_diagonal(transmat, 0.9)
-        transmat += rng.uniform(0.0, 0.02, (K, K))
-        transmat /= transmat.sum(axis=1, keepdims=True)
-        startprob = np.full(K, 1.0 / K)
+        if init is not None:
+            means = init["means"].copy()
+            scales = init["scales"].copy()
+            dofs = init["dofs"].copy()
+            startprob = init["startprob"].copy()
+            transmat = init["transmat"].copy()
+        else:
+            from sklearn.cluster import KMeans
+
+            rng = np.random.default_rng(seed)
+            means = KMeans(n_clusters=K, n_init=1, random_state=seed).fit(X).cluster_centers_
+            means = means + rng.normal(0.0, 0.05, means.shape) * X.std(axis=0)
+            scales = np.tile(np.cov(X.T) + eye, (K, 1, 1))
+            dofs = np.full(K, self.dof_init)
+            transmat = np.full((K, K), 0.1 / max(K - 1, 1))
+            np.fill_diagonal(transmat, 0.9)
+            transmat += rng.uniform(0.0, 0.02, (K, K))
+            transmat /= transmat.sum(axis=1, keepdims=True)
+            startprob = np.full(K, 1.0 / K)
 
         from scipy.special import logsumexp
 
@@ -489,12 +533,18 @@ class StudentTRegimeHMM(BaseRegimeModel):
         ``ret_feature`` (variance-adjusted: sqrt(Sigma_rr * nu/(nu-2))).
         """
         X = np.asarray(X, dtype=float)
+        candidates: list[tuple[int, dict | None]] = []
+        if self._warm_start_params is not None:
+            candidates.append((self.random_state, self._warm_start_params))
+        while len(candidates) < self.n_restarts:
+            candidates.append((self.random_state + len(candidates), None))
+
         best, best_ll = None, -np.inf
-        for r in range(self.n_restarts):
+        for r, (seed, init) in enumerate(candidates):
             try:
-                run = self._fit_once(X, self.random_state + r)
+                run = self._fit_once(X, seed, init)
             except (ValueError, np.linalg.LinAlgError) as exc:
-                logger.warning("restart %d failed: %s", r, exc)
+                logger.warning("restart %d%s failed: %s", r, " (warm)" if init else "", exc)
                 continue
             if run["loglik"] > best_ll:
                 best, best_ll = run, run["loglik"]
@@ -628,4 +678,133 @@ class RegimeEnsemble(BaseRegimeModel):
 
     Handles state alignment across models before averaging and exposes
     per-model diagnostics for the validation layer.
+
+    Both component models relabel states by emission vol inside their
+    own ``fit()``, so labels *should* agree -- but ``fit(X)`` verifies
+    this explicitly: it computes the correlation matrix between the
+    component models' filtered probability series per state-pair and
+    warns loudly if any off-diagonal correlation exceeds the diagonal
+    (a label mismatch that would corrupt averaging).
+
+    Diagnostics kept accessible after ``predict_proba``:
+
+    - ``component_proba_``: per-model filtered probabilities -- the
+      disagreement between models is itself a signal.
+    - ``disagreement_``: per-date total-variation distance between the
+      component probability vectors (mean over pairs when > 2 models).
     """
+
+    def __init__(self, models: list[BaseRegimeModel], weights: list[float] | None = None) -> None:
+        if not models:
+            raise ValueError("RegimeEnsemble needs at least one fitted model")
+        n_states = {m.n_states for m in models}
+        if len(n_states) != 1:
+            raise ValueError(f"component models disagree on n_states: {sorted(n_states)}")
+        self.models = list(models)
+        self.n_states = models[0].n_states
+        w = np.ones(len(models)) if weights is None else np.asarray(weights, dtype=float)
+        if len(w) != len(models) or (w < 0).any() or w.sum() <= 0:
+            raise ValueError("weights must be non-negative, one per model")
+        self.weights = w / w.sum()
+        self.model_names_ = [
+            f"{type(m).__name__}_{i}" if sum(type(x) is type(m) for x in models) > 1 else type(m).__name__
+            for i, m in enumerate(models)
+        ]
+        self.alignment_corr_: list[np.ndarray] | None = None
+        self.component_proba_: dict[str, np.ndarray] | None = None
+        self.disagreement_: np.ndarray | None = None
+        self.converged_ = all(m.converged_ for m in models)
+
+    def fit(self, X: np.ndarray) -> "RegimeEnsemble":
+        """Verify state alignment across the already-fitted components.
+
+        Components must be fitted before constructing the ensemble; this
+        does not re-estimate them. For every model pair it computes the
+        K x K correlation matrix between filtered probability series and
+        warns if the diagonal pairing does not dominate.
+        """
+        proba = [m.predict_proba(np.asarray(X, dtype=float)) for m in self.models]
+        self.alignment_corr_ = []
+        for a in range(len(self.models)):
+            for b in range(a + 1, len(self.models)):
+                corr = np.corrcoef(proba[a].T, proba[b].T)[: self.n_states, self.n_states:]
+                self.alignment_corr_.append(corr)
+                off = corr - np.diag(np.full(self.n_states, np.inf))
+                if (np.diag(corr) < off.max(axis=1)).any() or (np.diag(corr) < off.max(axis=0)).any():
+                    logger.warning(
+                        "state alignment between %s and %s looks wrong -- an "
+                        "off-diagonal probability correlation exceeds the "
+                        "diagonal; averaging would mix labels. corr=\n%s",
+                        self.model_names_[a], self.model_names_[b], np.round(corr, 3),
+                    )
+                else:
+                    logger.info(
+                        "state alignment %s vs %s OK (diag corr %s)",
+                        self.model_names_[a], self.model_names_[b],
+                        np.round(np.diag(corr), 3).tolist(),
+                    )
+        return self
+
+    def predict_proba(self, X: np.ndarray) -> np.ndarray:
+        """Filtered state probabilities: weighted average, renormalized.
+
+        Averages the component models' *filtered* probabilities per date
+        (each component is itself strictly point-in-time) and
+        renormalizes. Also refreshes ``component_proba_`` and the
+        ``disagreement_`` total-variation series.
+        """
+        X = np.asarray(X, dtype=float)
+        comps = [m.predict_proba(X) for m in self.models]
+        self.component_proba_ = dict(zip(self.model_names_, comps))
+
+        tv_pairs = [
+            0.5 * np.abs(comps[a] - comps[b]).sum(axis=1)
+            for a in range(len(comps)) for b in range(a + 1, len(comps))
+        ]
+        self.disagreement_ = np.mean(tv_pairs, axis=0)
+
+        avg = sum(w * p for w, p in zip(self.weights, comps))
+        return avg / avg.sum(axis=1, keepdims=True)
+
+    def predict_states(self, X: np.ndarray) -> np.ndarray:
+        """Ensemble state path = argmax of the averaged filtered probs.
+
+        NOT a true joint Viterbi decoding: there is no single generative
+        model to decode against, and a geometric-mean transition/emission
+        construction would be overkill. This is a *filtered-argmax* path
+        -- point-in-time by construction, slightly noisier than a
+        component model's own Viterbi path.
+        """
+        return self.predict_proba(X).argmax(axis=1)
+
+    def transition_matrix(self) -> np.ndarray:
+        """Probability-weighted average of the component transition matrices.
+
+        Caveat: the ensemble's effective transition behavior is a
+        *mixture* of Markov chains, which is not itself Markov -- this
+        average is a summary, not the generator of the averaged
+        probability path. Use :meth:`component_transition_matrices` for
+        the real per-model dynamics.
+        """
+        return sum(w * m.transition_matrix() for w, m in zip(self.weights, self.models))
+
+    def component_transition_matrices(self) -> dict[str, np.ndarray]:
+        """Each component model's own transition matrix, by name."""
+        return {n: m.transition_matrix() for n, m in zip(self.model_names_, self.models)}
+
+    def emission_vols(self) -> np.ndarray:
+        """Weighted average of component emission vols (states aligned)."""
+        return sum(w * m.emission_vols() for w, m in zip(self.weights, self.models))
+
+    def score(self, X: np.ndarray) -> float:
+        """Weighted mean of component log-likelihoods.
+
+        Heuristic only: the ensemble is not a single generative model,
+        so this is not a true likelihood. Useful for rough comparisons,
+        not for formal inference.
+        """
+        return float(sum(w * m.score(X) for w, m in zip(self.weights, self.models)))
+
+    def _n_parameters(self) -> int:
+        """Sum of component parameter counts (for the IC heuristics)."""
+        return int(sum(m._n_parameters() for m in self.models))

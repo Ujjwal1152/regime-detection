@@ -194,6 +194,49 @@ def blended_forward_var(
     return pd.Series(out)
 
 
-def defensive_tilt_signal(current_proba: np.ndarray, crisis_state: int, threshold: float) -> bool:
-    """True when filtered crisis probability exceeds the alert threshold."""
-    return bool(np.asarray(current_proba, dtype=float)[crisis_state] > threshold)
+def defensive_tilt_signal(
+    crisis_proba: dict[str, float],
+    thresholds: dict[str, float],
+    mode: str = "max_rule",
+    model: str = "gaussian",
+) -> bool:
+    """Defensive-tilt alert from per-model calibrated thresholds.
+
+    Parameters
+    ----------
+    crisis_proba : dict[str, float]
+        Model name -> today's filtered crisis-state probability.
+    thresholds : dict[str, float]
+        Model name -> calibrated alert threshold, produced by
+        ``validation.backtest.calibrate_thresholds`` at the configured
+        false-alarm budget. Never hardcoded.
+    mode : str
+        ``"max_rule"``: alarm if *any* component model's probability
+        crosses its own threshold (complementary failure modes -- the
+        Gaussian reacts to slow-burn stress the t-model tolerates).
+        ``"single"``: alarm on one component only, named by ``model``.
+    model : str
+        Component key used when ``mode == "single"``.
+
+    Why not the pooled probability
+    ------------------------------
+    The operating-point study (``scripts/evaluate_operating_points.py``)
+    showed filtered HMM probabilities saturate near 0/1, so a fixed
+    pooled-probability threshold (e.g. 0.5) puts each model at an
+    arbitrary, very different false-alarm rate. At a matched false-alarm
+    budget the single Gaussian beats every pooling rule on detection
+    lag, and the max-rule recovers Gaussian-like lag when a higher
+    false-alarm rate is tolerable. The pooled probability remains the
+    right input for risk *weighting* (blended VaR); it is just not the
+    alert trigger.
+    """
+    if mode == "max_rule":
+        missing = set(thresholds) - set(crisis_proba)
+        if missing:
+            raise KeyError(f"no current probability for model(s): {sorted(missing)}")
+        return bool(any(crisis_proba[k] > thresholds[k] for k in thresholds))
+    if mode == "single":
+        if model not in crisis_proba or model not in thresholds:
+            raise KeyError(f"model {model!r} missing from probabilities or thresholds")
+        return bool(crisis_proba[model] > thresholds[model])
+    raise ValueError(f"unknown alert mode {mode!r}; use 'max_rule' or 'single'")
