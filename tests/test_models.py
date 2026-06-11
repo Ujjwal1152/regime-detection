@@ -1,9 +1,9 @@
-"""Model contract tests.
+"""Model contract tests, parameterized over every implemented model class.
 
 - Transition matrix rows sum to 1.
 - Filtered probabilities sum to 1 per date.
 - State relabeling by emission vol is stable across refits.
-- Student-t dof estimates stay in (2, 100).   [pending StudentTRegimeHMM]
+- Student-t dof estimates stay in (2, 200].
 
 Runs on data simulated from a known 2-state regime process so the
 contracts are checked against ground truth, fast.
@@ -12,7 +12,7 @@ contracts are checked against ground truth, fast.
 import numpy as np
 import pytest
 
-from regime_detection.models.regime_models import GaussianRegimeHMM
+from regime_detection.models.regime_models import GaussianRegimeHMM, StudentTRegimeHMM
 
 T = 800
 RET_FEATURE = 0  # simulated column 0 plays the role of the return feature
@@ -32,15 +32,21 @@ def sim() -> np.ndarray:
     return X
 
 
-def fit_model(X: np.ndarray, seed: int) -> GaussianRegimeHMM:
-    return GaussianRegimeHMM(
+def fit_model(cls, X: np.ndarray, seed: int):
+    return cls(
         n_states=2, ret_feature=RET_FEATURE, n_iter=300, n_restarts=3, random_state=seed
     ).fit(X)
 
 
+@pytest.fixture(scope="module", params=[GaussianRegimeHMM, StudentTRegimeHMM],
+                ids=lambda c: c.__name__)
+def model_cls(request):
+    return request.param
+
+
 @pytest.fixture(scope="module")
-def model(sim) -> GaussianRegimeHMM:
-    return fit_model(sim, seed=0)
+def model(model_cls, sim):
+    return fit_model(model_cls, sim, seed=0)
 
 
 def test_transition_rows_sum_to_one(model):
@@ -58,9 +64,8 @@ def test_filtered_probabilities_sum_to_one(model, sim):
 def test_filtered_probabilities_are_point_in_time(model, sim):
     """Truncating the sample must not change earlier filtered probs.
 
-    This is the filtered-vs-smoothed distinction: hmmlearn's smoothed
-    predict_proba would fail this test because it conditions on the
-    full sample.
+    This is the filtered-vs-smoothed distinction: smoothed probabilities
+    condition on the full sample and would fail this test.
     """
     full = model.predict_proba(sim)
     for cut in (300, 550):
@@ -68,19 +73,21 @@ def test_filtered_probabilities_are_point_in_time(model, sim):
         assert np.allclose(truncated, full[:cut], atol=1e-12)
 
 
-def test_relabeling_stable_across_seeded_fits(sim):
-    m1, m2 = fit_model(sim, seed=0), fit_model(sim, seed=1234)
+def test_relabeling_stable_across_seeded_fits(model_cls, sim):
+    m1, m2 = fit_model(model_cls, sim, seed=0), fit_model(model_cls, sim, seed=1234)
     for m in (m1, m2):
-        vols = np.sqrt(m._hmm.covars_[:, RET_FEATURE, RET_FEATURE])
+        vols = m.emission_vols()
         assert np.all(np.diff(vols) > 0), "states not sorted by emission vol"
     agreement = np.mean(m1.predict_states(sim) == m2.predict_states(sim))
     assert agreement > 0.9, f"state paths agree on only {agreement:.1%} of dates"
 
 
-def test_information_criteria_parameter_count(model, sim):
-    """BIC/AIC use the full-covariance count: k(d + d(d+1)/2) + k(k-1) + (k-1)."""
+def test_information_criteria_parameter_count(model, model_cls, sim):
+    """BIC/AIC use k(d + d(d+1)/2) + k(k-1) + (k-1), plus k dofs for the t."""
     k, d = 2, 3
-    n_params = k * (d + d * (d + 1) // 2) + k * (k - 1) + (k - 1)  # = 21
+    n_params = k * (d + d * (d + 1) // 2) + k * (k - 1) + (k - 1)
+    if model_cls is StudentTRegimeHMM:
+        n_params += k
     ll = model.score(sim)
     assert np.isclose(model.bic(sim), n_params * np.log(T) - 2 * ll)
     assert np.isclose(model.aic(sim), 2 * n_params - 2 * ll)
@@ -88,3 +95,8 @@ def test_information_criteria_parameter_count(model, sim):
 
 def test_converged_flag_is_set(model):
     assert model.converged_ is True
+
+
+def test_student_t_dofs_in_bounds(sim):
+    m = fit_model(StudentTRegimeHMM, sim, seed=0)
+    assert np.all(m.dofs_ > 2.0) and np.all(m.dofs_ <= m.dof_cap)
