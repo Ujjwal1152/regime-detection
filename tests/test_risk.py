@@ -86,8 +86,25 @@ def test_blended_forward_var_known_answer(sample):
     assert min(v0, v1) <= b["blended_var_95_pct"] <= max(v0, v1)
 
 
-def test_defensive_tilt_signal():
-    proba = np.array([0.3, 0.1, 0.6])
-    assert defensive_tilt_signal(proba, crisis_state=2, threshold=0.5) is True
-    assert defensive_tilt_signal(proba, crisis_state=2, threshold=0.6) is False
-    assert defensive_tilt_signal(proba, crisis_state=0, threshold=0.5) is False
+def test_defensive_tilt_max_rule_fires_on_any_crossing():
+    thresholds = {"gaussian": 0.95, "student_t": 0.90}
+    assert defensive_tilt_signal({"gaussian": 0.97, "student_t": 0.20}, thresholds) is True
+    assert defensive_tilt_signal({"gaussian": 0.10, "student_t": 0.91}, thresholds) is True
+    assert defensive_tilt_signal({"gaussian": 0.95, "student_t": 0.90}, thresholds) is False
+
+
+def test_defensive_tilt_single_mode_uses_named_model():
+    proba = {"gaussian": 0.97, "student_t": 0.20}
+    thresholds = {"gaussian": 0.95, "student_t": 0.90}
+    assert defensive_tilt_signal(proba, thresholds, mode="single", model="gaussian") is True
+    assert defensive_tilt_signal(proba, thresholds, mode="single", model="student_t") is False
+
+
+def test_defensive_tilt_rejects_bad_inputs():
+    proba = {"gaussian": 0.5}
+    with pytest.raises(ValueError, match="mode"):
+        defensive_tilt_signal(proba, {"gaussian": 0.9}, mode="median_rule")
+    with pytest.raises(KeyError):
+        defensive_tilt_signal(proba, {"gaussian": 0.9, "student_t": 0.9})
+    with pytest.raises(KeyError):
+        defensive_tilt_signal(proba, {"gaussian": 0.9}, mode="single", model="student_t")
